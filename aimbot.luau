@@ -21,7 +21,7 @@ local Config = {
     TargetBone    = "Head",
     MaxFovDeg     = 90,
     MaxDistStuds  = 1000,
-    Smoothing     = 0.5,       -- UNCALIBRATED — tune per game
+    Smoothing     = 1.0,       -- UNCALIBRATED — 1.0 = snap, lower = smoother
 
     ShowFovCircle = true,
     FovCircleColor = Color3.fromRGB(255, 50, 100),
@@ -712,8 +712,12 @@ end))
 
 ---------------------------------------------------------------------------
 -- MAIN LOOP
+-- BindToRenderStep AFTER the camera (priority Camera.Value + 1)
+-- so we override Rivals' camera script, not the other way around
 ---------------------------------------------------------------------------
-table.insert(connections, RunService.RenderStepped:Connect(function()
+local BINDNAME = "AimbotRenderStep_" .. tostring(math.random(100000, 999999))
+
+RunService:BindToRenderStep(BINDNAME, Enum.RenderPriority.Camera.Value + 1, function()
     -- Update FOV circle
     if fovCircle then
         local c = screenCenter()
@@ -752,12 +756,15 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
     local goalCF = CFrame.lookAt(cam.CFrame.Position, targetBone.Position)
     local alpha  = math.clamp(Config.Smoothing, 0.01, 1.0)
     cam.CFrame   = cam.CFrame:Lerp(goalCF, alpha)
-end))
+end)
 
 ---------------------------------------------------------------------------
 -- CLEANUP
 ---------------------------------------------------------------------------
 local function cleanup()
+    -- Unbind the render step
+    pcall(function() RunService:UnbindFromRenderStep(BINDNAME) end)
+
     for _, conn in connections do
         pcall(function() conn:Disconnect() end)
     end
