@@ -2,6 +2,8 @@
 --// Load via: loadstring(game:HttpGet("YOUR_RAW_URL"))()
 --// GUI: ScreenGui parented to CoreGui, draggable, F1 toggle
 --// Coordinate system: Roblox Y-up, left-handed, CFrame row-major
+--// Aimbot: mousemoverel (executor function) — works with game camera, not against it
+assert(mousemoverel, "Your executor doesn't support mousemoverel — aimbot won't work")
 
 ---------------------------------------------------------------------------
 -- CLEANUP PREVIOUS INSTANCE
@@ -59,7 +61,6 @@ local LocalPlayer = Players.LocalPlayer
 ---------------------------------------------------------------------------
 local holding       = false
 local currentTgt    = nil
-local savedCamType  = nil
 local guiOpen       = true
 local connections   = {}
 local espObjects    = {}
@@ -756,14 +757,6 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
     if gp then return end
     if input.UserInputType == Config.ActivationKey then
         holding = true
-        -- Take over camera so Rivals' camera script can't fight us
-        local cam = Workspace.CurrentCamera
-        if cam then
-            savedCamType = cam.CameraType
-            cam.CameraType = Enum.CameraType.Scriptable
-        end
-        -- Lock the mouse to center so raw mouse delta doesn't drift the camera
-        UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
     end
     if input.KeyCode == Config.ToggleKey then
         guiOpen = not guiOpen
@@ -775,26 +768,12 @@ table.insert(connections, UserInputService.InputEnded:Connect(function(input)
     if input.UserInputType == Config.ActivationKey then
         holding = false
         currentTgt = nil
-        -- Restore camera
-        local cam = Workspace.CurrentCamera
-        if cam and savedCamType then
-            cam.CameraType = savedCamType
-            savedCamType = nil
-        end
-        -- Restore default mouse behavior
-        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
     end
 end))
 
 table.insert(connections, UserInputService.WindowFocusReleased:Connect(function()
     holding = false
     currentTgt = nil
-    local cam = Workspace.CurrentCamera
-    if cam and savedCamType then
-        cam.CameraType = savedCamType
-        savedCamType = nil
-    end
-    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
 end))
 
 ---------------------------------------------------------------------------
@@ -814,16 +793,11 @@ RunService:BindToRenderStep(BINDNAME, Enum.RenderPriority.Camera.Value + 1, func
     -- ESP
     updateEsp()
 
-    -- Aimbot
+    -- Aimbot (mousemoverel approach — works WITH game camera, not against it)
     if not Config.AimbotEnabled or not holding then return end
 
     local cam = Workspace.CurrentCamera
     if not cam then return end
-
-    -- Force Scriptable every frame while holding, in case Rivals resets it
-    if cam.CameraType ~= Enum.CameraType.Scriptable then
-        cam.CameraType = Enum.CameraType.Scriptable
-    end
 
     local targetBone = nil
 
@@ -844,16 +818,25 @@ RunService:BindToRenderStep(BINDNAME, Enum.RenderPriority.Camera.Value + 1, func
         end
     end
 
-    if not targetBone then
-        -- No target but still holding: keep camera where it is
-        -- (don't let it drift from mouse input)
-        return
-    end
+    if not targetBone then return end
 
-    -- Hard set CFrame, no lerp fighting with mouse delta
-    local goalCF = CFrame.lookAt(cam.CFrame.Position, targetBone.Position)
-    local alpha  = math.clamp(Config.Smoothing, 0.01, 1.0)
-    cam.CFrame   = cam.CFrame:Lerp(goalCF, alpha)
+    -- Project target to screen, compute pixel offset from crosshair
+    local screenPos, onScreen = cam:WorldToViewportPoint(targetBone.Position)
+    if not onScreen then return end
+
+    local center = screenCenter()
+    local dx = screenPos.X - center.X
+    local dy = screenPos.Y - center.Y
+
+    -- Apply smoothing: lower = slower tracking, 1 = snap
+    local alpha = math.clamp(Config.Smoothing, 0.01, 1.0)
+    dx = dx * alpha
+    dy = dy * alpha
+
+    -- Only move if offset is meaningful (> 1 pixel)
+    if math.abs(dx) > 1 or math.abs(dy) > 1 then
+        mousemoverel(math.floor(dx), math.floor(dy))
+    end
 end)
 
 ---------------------------------------------------------------------------
@@ -878,19 +861,9 @@ local function cleanup()
         pcall(function() gui:Destroy() end)
     end
 
-    -- Restore camera
-    local cam = Workspace.CurrentCamera
-    if cam and savedCamType then
-        cam.CameraType = savedCamType
-        savedCamType = nil
-    end
-
     Config.AimbotEnabled = false
     holding = false
     currentTgt = nil
-
-    -- Restore mouse behavior
-    pcall(function() UserInputService.MouseBehavior = Enum.MouseBehavior.Default end)
 end
 
 if getgenv then
