@@ -762,6 +762,8 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
             savedCamType = cam.CameraType
             cam.CameraType = Enum.CameraType.Scriptable
         end
+        -- Lock the mouse to center so raw mouse delta doesn't drift the camera
+        UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
     end
     if input.KeyCode == Config.ToggleKey then
         guiOpen = not guiOpen
@@ -779,6 +781,8 @@ table.insert(connections, UserInputService.InputEnded:Connect(function(input)
             cam.CameraType = savedCamType
             savedCamType = nil
         end
+        -- Restore default mouse behavior
+        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
     end
 end))
 
@@ -790,6 +794,7 @@ table.insert(connections, UserInputService.WindowFocusReleased:Connect(function(
         cam.CameraType = savedCamType
         savedCamType = nil
     end
+    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
 end))
 
 ---------------------------------------------------------------------------
@@ -815,6 +820,11 @@ RunService:BindToRenderStep(BINDNAME, Enum.RenderPriority.Camera.Value + 1, func
     local cam = Workspace.CurrentCamera
     if not cam then return end
 
+    -- Force Scriptable every frame while holding, in case Rivals resets it
+    if cam.CameraType ~= Enum.CameraType.Scriptable then
+        cam.CameraType = Enum.CameraType.Scriptable
+    end
+
     local targetBone = nil
 
     if currentTgt then
@@ -834,8 +844,13 @@ RunService:BindToRenderStep(BINDNAME, Enum.RenderPriority.Camera.Value + 1, func
         end
     end
 
-    if not targetBone then return end
+    if not targetBone then
+        -- No target but still holding: keep camera where it is
+        -- (don't let it drift from mouse input)
+        return
+    end
 
+    -- Hard set CFrame, no lerp fighting with mouse delta
     local goalCF = CFrame.lookAt(cam.CFrame.Position, targetBone.Position)
     local alpha  = math.clamp(Config.Smoothing, 0.01, 1.0)
     cam.CFrame   = cam.CFrame:Lerp(goalCF, alpha)
@@ -873,6 +888,9 @@ local function cleanup()
     Config.AimbotEnabled = false
     holding = false
     currentTgt = nil
+
+    -- Restore mouse behavior
+    pcall(function() UserInputService.MouseBehavior = Enum.MouseBehavior.Default end)
 end
 
 if getgenv then
