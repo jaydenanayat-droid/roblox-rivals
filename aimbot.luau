@@ -1,6 +1,6 @@
---// Roblox Aimbot with GUI — executor script (Luau)
+--// Roblox Aimbot + ESP — Rivals
 --// Load via: loadstring(game:HttpGet("YOUR_RAW_URL"))()
---// GUI: ScreenGui parented to CoreGui, draggable, toggle with F1
+--// GUI: ScreenGui parented to CoreGui, draggable, F1 toggle
 --// Coordinate system: Roblox Y-up, left-handed, CFrame row-major
 
 ---------------------------------------------------------------------------
@@ -14,21 +14,33 @@ end
 -- CONFIG
 ---------------------------------------------------------------------------
 local Config = {
-    Enabled       = true,
+    -- Aimbot
+    AimbotEnabled = true,
     ActivationKey = Enum.UserInputType.MouseButton2,
     ToggleKey     = Enum.KeyCode.F1,
-
     TargetBone    = "Head",
     MaxFovDeg     = 90,
     MaxDistStuds  = 1000,
     Smoothing     = 1.0,       -- UNCALIBRATED — 1.0 = snap, lower = smoother
-
-    ShowFovCircle = true,
-    FovCircleColor = Color3.fromRGB(255, 50, 100),
-
     TeamCheck     = true,
-    VisCheck      = true,
+    VisCheck      = false,     -- OFF by default: lock through walls
     AliveCheck    = true,
+
+    -- ESP
+    EspEnabled    = true,
+    EspBoxes      = true,
+    EspNames      = true,
+    EspHealth     = true,
+    EspTracers    = true,
+    EspTeamCheck  = true,
+    EspMaxDist    = 2000,
+
+    -- Visuals
+    ShowFovCircle  = true,
+    FovCircleColor = Color3.fromRGB(255, 50, 100),
+    EspBoxColor    = Color3.fromRGB(255, 50, 100),
+    EspNameColor   = Color3.fromRGB(255, 255, 255),
+    EspTracerColor = Color3.fromRGB(255, 50, 100),
 }
 
 ---------------------------------------------------------------------------
@@ -45,10 +57,12 @@ local LocalPlayer = Players.LocalPlayer
 ---------------------------------------------------------------------------
 -- STATE
 ---------------------------------------------------------------------------
-local holding    = false
-local currentTgt = nil
-local guiOpen    = true
-local connections = {}  -- store all connections for cleanup
+local holding       = false
+local currentTgt    = nil
+local savedCamType  = nil
+local guiOpen       = true
+local connections   = {}
+local espObjects    = {}
 
 ---------------------------------------------------------------------------
 -- FOV CIRCLE
@@ -61,14 +75,62 @@ do
         c.Filled       = false
         c.Transparency = 0.7
         c.Color        = Config.FovCircleColor
-        c.Visible      = Config.ShowFovCircle and Config.Enabled
+        c.Visible      = Config.ShowFovCircle and Config.AimbotEnabled
         return c
     end)
     if ok then fovCircle = circle end
 end
 
 ---------------------------------------------------------------------------
--- HELPERS (same core logic, cleaned up)
+-- DRAWING HELPERS
+---------------------------------------------------------------------------
+local function newDrawing(class, props)
+    local ok, obj = pcall(function()
+        local d = Drawing.new(class)
+        for k, v in pairs(props) do
+            d[k] = v
+        end
+        return d
+    end)
+    return ok and obj or nil
+end
+
+local function removeDrawing(obj)
+    if obj then pcall(function() obj:Remove() end) end
+end
+
+---------------------------------------------------------------------------
+-- ESP OBJECT MANAGEMENT
+---------------------------------------------------------------------------
+local function createEspForPlayer(player)
+    if espObjects[player] then return end
+    espObjects[player] = {
+        box       = newDrawing("Square", {Thickness = 1.5, Filled = false, Color = Config.EspBoxColor, Visible = false}),
+        nameTag   = newDrawing("Text", {Size = 13, Center = true, Outline = true, OutlineColor = Color3.new(0,0,0), Color = Config.EspNameColor, Visible = false, Font = 2}),
+        healthBg  = newDrawing("Line", {Thickness = 3, Color = Color3.fromRGB(40, 40, 40), Visible = false}),
+        healthBar = newDrawing("Line", {Thickness = 2, Color = Color3.fromRGB(0, 255, 0), Visible = false}),
+        tracer    = newDrawing("Line", {Thickness = 1.5, Color = Config.EspTracerColor, Visible = false}),
+    }
+end
+
+local function removeEspForPlayer(player)
+    local esp = espObjects[player]
+    if not esp then return end
+    for _, obj in pairs(esp) do
+        removeDrawing(obj)
+    end
+    espObjects[player] = nil
+end
+
+local function clearAllEsp()
+    for player, _ in pairs(espObjects) do
+        removeEspForPlayer(player)
+    end
+    espObjects = {}
+end
+
+---------------------------------------------------------------------------
+-- HELPERS
 ---------------------------------------------------------------------------
 local function worldToScreen(worldPos)
     local cam = Workspace.CurrentCamera
@@ -114,7 +176,12 @@ local function isVisible(targetPos)
     return Workspace:Raycast(origin, dir.Unit * (dist - 0.5), params) == nil
 end
 
-local function isValidTarget(player)
+local function isSameTeam(player)
+    if not LocalPlayer.Team or not player.Team then return false end
+    return LocalPlayer.Team == player.Team
+end
+
+local function isValidAimbotTarget(player)
     if player == LocalPlayer then return false, nil end
 
     local char = player.Character
@@ -135,8 +202,7 @@ local function isValidTarget(player)
         return false, nil
     end
 
-    if Config.TeamCheck and LocalPlayer.Team and player.Team
-        and LocalPlayer.Team == player.Team then
+    if Config.TeamCheck and isSameTeam(player) then
         return false, nil
     end
 
@@ -144,6 +210,7 @@ local function isValidTarget(player)
     if not scrPos or not onScreen then return false, nil end
     if distFromCenter(scrPos) > fovRadiusPx() then return false, nil end
 
+    -- VisCheck OFF = lock through walls
     if Config.VisCheck and not isVisible(bone.Position) then
         return false, nil
     end
@@ -154,7 +221,7 @@ end
 local function getBestTarget()
     local bestPlayer, bestBone, bestDist = nil, nil, math.huge
     for _, player in Players:GetPlayers() do
-        local valid, bone = isValidTarget(player)
+        local valid, bone = isValidAimbotTarget(player)
         if valid and bone then
             local sp = worldToScreen(bone.Position)
             if sp then
@@ -169,22 +236,134 @@ local function getBestTarget()
 end
 
 ---------------------------------------------------------------------------
--- GUI BUILDER
+-- ESP UPDATE
+---------------------------------------------------------------------------
+local function updateEsp()
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local vpSize = cam.ViewportSize
+
+    for _, player in Players:GetPlayers() do
+        if player == LocalPlayer then continue end
+
+        createEspForPlayer(player)
+        local esp = espObjects[player]
+        if not esp then continue end
+
+        local char = player.Character
+        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+        local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+        local head = char and char:FindFirstChild("Head")
+
+        local shouldShow = Config.EspEnabled
+            and char ~= nil
+            and rootPart ~= nil
+            and humanoid ~= nil
+            and humanoid.Health > 0
+
+        if shouldShow and Config.EspTeamCheck and isSameTeam(player) then
+            shouldShow = false
+        end
+
+        if shouldShow then
+            local dist = (rootPart.Position - cam.CFrame.Position).Magnitude
+            if dist > Config.EspMaxDist then shouldShow = false end
+        end
+
+        if not shouldShow then
+            for _, obj in pairs(esp) do
+                if obj then obj.Visible = false end
+            end
+            continue
+        end
+
+        local rootPos = rootPart.Position
+        local headPos = head and head.Position or (rootPos + Vector3.new(0, 2, 0))
+
+        local topWorld = headPos + Vector3.new(0, 1, 0)
+        local botWorld = rootPos - Vector3.new(0, 3, 0)
+
+        local topScreen, topOn = worldToScreen(topWorld)
+        local botScreen, botOn = worldToScreen(botWorld)
+
+        if not topScreen or not botScreen or (not topOn and not botOn) then
+            for _, obj in pairs(esp) do
+                if obj then obj.Visible = false end
+            end
+            continue
+        end
+
+        local boxHeight = math.abs(botScreen.Y - topScreen.Y)
+        local boxWidth = boxHeight * 0.55
+        local boxX = topScreen.X - boxWidth / 2
+        local boxY = topScreen.Y
+        local dist = (rootPos - cam.CFrame.Position).Magnitude
+
+        -- Box
+        if esp.box then
+            esp.box.Visible = Config.EspBoxes
+            esp.box.Size = Vector2.new(boxWidth, boxHeight)
+            esp.box.Position = Vector2.new(boxX, boxY)
+            esp.box.Color = Config.EspBoxColor
+        end
+
+        -- Name + distance
+        if esp.nameTag then
+            esp.nameTag.Visible = Config.EspNames
+            esp.nameTag.Text = player.DisplayName .. " [" .. math.floor(dist) .. "m]"
+            esp.nameTag.Position = Vector2.new(topScreen.X, boxY - 16)
+            esp.nameTag.Color = Config.EspNameColor
+        end
+
+        -- Health bar (left side)
+        if esp.healthBg and esp.healthBar and humanoid then
+            local healthPct = math.clamp(humanoid.Health / humanoid.MaxHealth, 0, 1)
+            local barX = boxX - 5
+            local barTop = boxY
+            local barBot = boxY + boxHeight
+            local barFillBot = barBot - (boxHeight * healthPct)
+
+            esp.healthBg.Visible = Config.EspHealth
+            esp.healthBg.From = Vector2.new(barX, barTop)
+            esp.healthBg.To = Vector2.new(barX, barBot)
+
+            esp.healthBar.Visible = Config.EspHealth
+            esp.healthBar.From = Vector2.new(barX, barFillBot)
+            esp.healthBar.To = Vector2.new(barX, barBot)
+            local r = 1 - healthPct
+            local g = healthPct
+            esp.healthBar.Color = Color3.new(math.min(r * 2, 1), math.min(g * 2, 1), 0)
+        end
+
+        -- Tracer
+        if esp.tracer then
+            esp.tracer.Visible = Config.EspTracers
+            esp.tracer.From = Vector2.new(vpSize.X / 2, vpSize.Y)
+            esp.tracer.To = Vector2.new(topScreen.X, boxY + boxHeight)
+            esp.tracer.Color = Config.EspTracerColor
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- PLAYER REMOVAL
+---------------------------------------------------------------------------
+table.insert(connections, Players.PlayerRemoving:Connect(function(player)
+    removeEspForPlayer(player)
+    if currentTgt == player then currentTgt = nil end
+end))
+
+---------------------------------------------------------------------------
+-- GUI
 ---------------------------------------------------------------------------
 local gui = Instance.new("ScreenGui")
 gui.Name = "AimbotGUI_" .. tostring(math.random(100000, 999999))
 gui.ResetOnSpawn = false
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
--- parent to CoreGui (executor privilege) or fallback to PlayerGui
-local ok = pcall(function()
-    gui.Parent = game:GetService("CoreGui")
-end)
-if not ok then
-    gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
-end
+local ok = pcall(function() gui.Parent = game:GetService("CoreGui") end)
+if not ok then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
 
--- Colors
 local Colors = {
     bg        = Color3.fromRGB(25, 25, 35),
     header    = Color3.fromRGB(255, 50, 100),
@@ -198,69 +377,53 @@ local Colors = {
     sliderBg  = Color3.fromRGB(50, 50, 70),
 }
 
--- Main frame
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.new(0, 260, 0, 0) -- height auto
+mainFrame.Size = UDim2.new(0, 260, 0, 0)
 mainFrame.Position = UDim2.new(0, 20, 0, 20)
 mainFrame.BackgroundColor3 = Colors.bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = gui
 
-local mainCorner = Instance.new("UICorner")
-mainCorner.CornerRadius = UDim.new(0, 8)
-mainCorner.Parent = mainFrame
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 8)
+local uiStroke = Instance.new("UIStroke", mainFrame)
+uiStroke.Color = Color3.fromRGB(60, 60, 80)
+uiStroke.Thickness = 1
 
-local mainStroke = Instance.new("UIStroke")
-mainStroke.Color = Color3.fromRGB(60, 60, 80)
-mainStroke.Thickness = 1
-mainStroke.Parent = mainFrame
+local uiLayout = Instance.new("UIListLayout", mainFrame)
+uiLayout.SortOrder = Enum.SortOrder.LayoutOrder
+uiLayout.Padding = UDim.new(0, 0)
 
--- Layout
-local layout = Instance.new("UIListLayout")
-layout.SortOrder = Enum.SortOrder.LayoutOrder
-layout.Padding = UDim.new(0, 0)
-layout.Parent = mainFrame
-
--- Auto-resize main frame height
-layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-    mainFrame.Size = UDim2.new(0, 260, 0, layout.AbsoluteContentSize.Y)
+uiLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    mainFrame.Size = UDim2.new(0, 260, 0, uiLayout.AbsoluteContentSize.Y)
 end)
 
--- Header (draggable)
+-- Header
 local header = Instance.new("Frame")
-header.Name = "Header"
 header.Size = UDim2.new(1, 0, 0, 36)
 header.BackgroundColor3 = Colors.header
 header.BorderSizePixel = 0
 header.LayoutOrder = 0
 header.Parent = mainFrame
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 8)
 
-local headerCorner = Instance.new("UICorner")
-headerCorner.CornerRadius = UDim.new(0, 8)
-headerCorner.Parent = header
+local hMask = Instance.new("Frame", header)
+hMask.Size = UDim2.new(1, 0, 0, 10)
+hMask.Position = UDim2.new(0, 0, 1, -10)
+hMask.BackgroundColor3 = Colors.header
+hMask.BorderSizePixel = 0
 
--- Bottom mask so header only rounds on top
-local headerMask = Instance.new("Frame")
-headerMask.Size = UDim2.new(1, 0, 0, 10)
-headerMask.Position = UDim2.new(0, 0, 1, -10)
-headerMask.BackgroundColor3 = Colors.header
-headerMask.BorderSizePixel = 0
-headerMask.Parent = header
+local titleLbl = Instance.new("TextLabel", header)
+titleLbl.Size = UDim2.new(1, -40, 1, 0)
+titleLbl.Position = UDim2.new(0, 12, 0, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "Rivals"
+titleLbl.TextColor3 = Color3.new(1, 1, 1)
+titleLbl.TextSize = 15
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 
-local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(1, -40, 1, 0)
-titleLabel.Position = UDim2.new(0, 12, 0, 0)
-titleLabel.BackgroundTransparency = 1
-titleLabel.Text = "Aimbot"
-titleLabel.TextColor3 = Color3.new(1, 1, 1)
-titleLabel.TextSize = 15
-titleLabel.Font = Enum.Font.GothamBold
-titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.Parent = header
-
--- Close / minimize button
-local closeBtn = Instance.new("TextButton")
+local closeBtn = Instance.new("TextButton", header)
 closeBtn.Size = UDim2.new(0, 30, 0, 30)
 closeBtn.Position = UDim2.new(1, -33, 0, 3)
 closeBtn.BackgroundTransparency = 1
@@ -268,8 +431,6 @@ closeBtn.Text = "—"
 closeBtn.TextColor3 = Color3.new(1, 1, 1)
 closeBtn.TextSize = 16
 closeBtn.Font = Enum.Font.GothamBold
-closeBtn.Parent = header
-
 closeBtn.MouseButton1Click:Connect(function()
     guiOpen = false
     mainFrame.Visible = false
@@ -277,7 +438,6 @@ end)
 
 -- Dragging
 local dragging, dragStart, startPos = false, nil, nil
-
 header.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
     or input.UserInputType == Enum.UserInputType.Touch then
@@ -286,14 +446,12 @@ header.InputBegan:Connect(function(input)
         startPos = mainFrame.Position
     end
 end)
-
 header.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
     or input.UserInputType == Enum.UserInputType.Touch then
         dragging = false
     end
 end)
-
 table.insert(connections, UserInputService.InputChanged:Connect(function(input)
     if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
         or input.UserInputType == Enum.UserInputType.Touch) then
@@ -306,212 +464,156 @@ table.insert(connections, UserInputService.InputChanged:Connect(function(input)
 end))
 
 ---------------------------------------------------------------------------
--- GUI COMPONENT FACTORIES
+-- GUI FACTORIES
 ---------------------------------------------------------------------------
 local orderCounter = 0
+local function nextOrder() orderCounter += 1 return orderCounter end
 
-local function nextOrder()
-    orderCounter += 1
-    return orderCounter
-end
-
---- Section header
 local function addSection(text)
-    local frame = Instance.new("Frame")
-    frame.Size = UDim2.new(1, 0, 0, 28)
-    frame.BackgroundTransparency = 1
-    frame.LayoutOrder = nextOrder()
-    frame.Parent = mainFrame
-
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, -16, 1, 0)
-    label.Position = UDim2.new(0, 12, 0, 0)
-    label.BackgroundTransparency = 1
-    label.Text = text
-    label.TextColor3 = Colors.textDim
-    label.TextSize = 11
-    label.Font = Enum.Font.GothamBold
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.Parent = frame
-
-    return frame
+    local f = Instance.new("Frame")
+    f.Size = UDim2.new(1, 0, 0, 28)
+    f.BackgroundTransparency = 1
+    f.LayoutOrder = nextOrder()
+    f.Parent = mainFrame
+    local l = Instance.new("TextLabel", f)
+    l.Size = UDim2.new(1, -16, 1, 0)
+    l.Position = UDim2.new(0, 12, 0, 0)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = Colors.textDim
+    l.TextSize = 11
+    l.Font = Enum.Font.GothamBold
+    l.TextXAlignment = Enum.TextXAlignment.Left
 end
 
---- Toggle row: returns a function to read current state
 local function addToggle(text, default, callback)
     local state = default
-
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 32)
     row.BackgroundTransparency = 1
     row.LayoutOrder = nextOrder()
     row.Parent = mainFrame
 
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, -60, 1, 0)
-    label.Position = UDim2.new(0, 16, 0, 0)
-    label.BackgroundTransparency = 1
-    label.Text = text
-    label.TextColor3 = Colors.text
-    label.TextSize = 13
-    label.Font = Enum.Font.Gotham
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.Parent = row
+    local l = Instance.new("TextLabel", row)
+    l.Size = UDim2.new(1, -60, 1, 0)
+    l.Position = UDim2.new(0, 16, 0, 0)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = Colors.text
+    l.TextSize = 13
+    l.Font = Enum.Font.Gotham
+    l.TextXAlignment = Enum.TextXAlignment.Left
 
-    local toggleFrame = Instance.new("Frame")
-    toggleFrame.Size = UDim2.new(0, 36, 0, 18)
-    toggleFrame.Position = UDim2.new(1, -50, 0.5, -9)
-    toggleFrame.BackgroundColor3 = state and Colors.toggleOn or Colors.toggleOff
-    toggleFrame.BorderSizePixel = 0
-    toggleFrame.Parent = row
+    local tf = Instance.new("Frame", row)
+    tf.Size = UDim2.new(0, 36, 0, 18)
+    tf.Position = UDim2.new(1, -50, 0.5, -9)
+    tf.BackgroundColor3 = state and Colors.toggleOn or Colors.toggleOff
+    tf.BorderSizePixel = 0
+    Instance.new("UICorner", tf).CornerRadius = UDim.new(0, 9)
 
-    local tCorner = Instance.new("UICorner")
-    tCorner.CornerRadius = UDim.new(0, 9)
-    tCorner.Parent = toggleFrame
-
-    local knob = Instance.new("Frame")
+    local knob = Instance.new("Frame", tf)
     knob.Size = UDim2.new(0, 14, 0, 14)
     knob.Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
     knob.BackgroundColor3 = Color3.new(1, 1, 1)
     knob.BorderSizePixel = 0
-    knob.Parent = toggleFrame
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(0, 7)
 
-    local kCorner = Instance.new("UICorner")
-    kCorner.CornerRadius = UDim.new(0, 7)
-    kCorner.Parent = knob
-
-    local btn = Instance.new("TextButton")
+    local btn = Instance.new("TextButton", tf)
     btn.Size = UDim2.new(1, 0, 1, 0)
     btn.BackgroundTransparency = 1
     btn.Text = ""
-    btn.Parent = toggleFrame
-
     btn.MouseButton1Click:Connect(function()
         state = not state
-        toggleFrame.BackgroundColor3 = state and Colors.toggleOn or Colors.toggleOff
+        tf.BackgroundColor3 = state and Colors.toggleOn or Colors.toggleOff
         TweenService:Create(knob, TweenInfo.new(0.15), {
             Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
         }):Play()
         if callback then callback(state) end
     end)
-
-    return function() return state end
 end
 
---- Slider row: returns a function to read current value
 local function addSlider(text, min, max, default, step, callback)
     local value = default
-
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 44)
     row.BackgroundTransparency = 1
     row.LayoutOrder = nextOrder()
     row.Parent = mainFrame
 
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(0.6, 0, 0, 18)
-    label.Position = UDim2.new(0, 16, 0, 2)
-    label.BackgroundTransparency = 1
-    label.Text = text
-    label.TextColor3 = Colors.text
-    label.TextSize = 13
-    label.Font = Enum.Font.Gotham
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.Parent = row
+    local l = Instance.new("TextLabel", row)
+    l.Size = UDim2.new(0.6, 0, 0, 18)
+    l.Position = UDim2.new(0, 16, 0, 2)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = Colors.text
+    l.TextSize = 13
+    l.Font = Enum.Font.Gotham
+    l.TextXAlignment = Enum.TextXAlignment.Left
 
-    local valLabel = Instance.new("TextLabel")
-    valLabel.Size = UDim2.new(0.3, 0, 0, 18)
-    valLabel.Position = UDim2.new(0.65, 0, 0, 2)
-    valLabel.BackgroundTransparency = 1
-    valLabel.Text = tostring(default)
-    valLabel.TextColor3 = Colors.accent
-    valLabel.TextSize = 13
-    valLabel.Font = Enum.Font.GothamBold
-    valLabel.TextXAlignment = Enum.TextXAlignment.Right
-    valLabel.Parent = row
+    local vl = Instance.new("TextLabel", row)
+    vl.Size = UDim2.new(0.3, 0, 0, 18)
+    vl.Position = UDim2.new(0.65, 0, 0, 2)
+    vl.BackgroundTransparency = 1
+    vl.Text = tostring(default)
+    vl.TextColor3 = Colors.accent
+    vl.TextSize = 13
+    vl.Font = Enum.Font.GothamBold
+    vl.TextXAlignment = Enum.TextXAlignment.Right
 
-    -- Track
-    local track = Instance.new("Frame")
+    local track = Instance.new("Frame", row)
     track.Size = UDim2.new(1, -32, 0, 6)
     track.Position = UDim2.new(0, 16, 0, 28)
     track.BackgroundColor3 = Colors.sliderBg
     track.BorderSizePixel = 0
-    track.Parent = row
+    Instance.new("UICorner", track).CornerRadius = UDim.new(0, 3)
 
-    local trackCorner = Instance.new("UICorner")
-    trackCorner.CornerRadius = UDim.new(0, 3)
-    trackCorner.Parent = track
-
-    local fill = Instance.new("Frame")
+    local fill = Instance.new("Frame", track)
     fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
     fill.BackgroundColor3 = Colors.slider
     fill.BorderSizePixel = 0
-    fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(0, 3)
 
-    local fillCorner = Instance.new("UICorner")
-    fillCorner.CornerRadius = UDim.new(0, 3)
-    fillCorner.Parent = fill
-
-    -- Slider interaction
     local slideDragging = false
+    local sb = Instance.new("TextButton", track)
+    sb.Size = UDim2.new(1, 0, 1, 10)
+    sb.Position = UDim2.new(0, 0, 0, -5)
+    sb.BackgroundTransparency = 1
+    sb.Text = ""
 
-    local sliderBtn = Instance.new("TextButton")
-    sliderBtn.Size = UDim2.new(1, 0, 1, 10)
-    sliderBtn.Position = UDim2.new(0, 0, 0, -5)
-    sliderBtn.BackgroundTransparency = 1
-    sliderBtn.Text = ""
-    sliderBtn.Parent = track
-
-    local function updateSlider(inputX)
-        local trackAbsPos = track.AbsolutePosition.X
-        local trackAbsSize = track.AbsoluteSize.X
-        local rel = math.clamp((inputX - trackAbsPos) / trackAbsSize, 0, 1)
+    local function update(inputX)
+        local rel = math.clamp((inputX - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
         local raw = min + rel * (max - min)
-        -- snap to step
-        if step then
-            raw = math.round(raw / step) * step
-        end
+        if step then raw = math.round(raw / step) * step end
         value = math.clamp(raw, min, max)
-
-        -- round for display
-        local display = step and step >= 1 and tostring(math.round(value))
-            or string.format("%.2f", value)
-        valLabel.Text = display
+        vl.Text = step and step >= 1 and tostring(math.round(value)) or string.format("%.2f", value)
         fill.Size = UDim2.new((value - min) / (max - min), 0, 1, 0)
-
         if callback then callback(value) end
     end
 
-    sliderBtn.InputBegan:Connect(function(input)
+    sb.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
         or input.UserInputType == Enum.UserInputType.Touch then
             slideDragging = true
-            updateSlider(input.Position.X)
+            update(input.Position.X)
         end
     end)
-
-    sliderBtn.InputEnded:Connect(function(input)
+    sb.InputEnded:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
         or input.UserInputType == Enum.UserInputType.Touch then
             slideDragging = false
         end
     end)
-
     table.insert(connections, UserInputService.InputChanged:Connect(function(input)
         if slideDragging and (input.UserInputType == Enum.UserInputType.MouseMovement
             or input.UserInputType == Enum.UserInputType.Touch) then
-            updateSlider(input.Position.X)
+            update(input.Position.X)
         end
     end))
-
-    return function() return value end
 end
 
---- Dropdown for bone selection
 local function addDropdown(text, options, default, callback)
     local selected = default
     local expanded = false
-
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 32)
     row.BackgroundTransparency = 1
@@ -519,167 +621,132 @@ local function addDropdown(text, options, default, callback)
     row.ClipsDescendants = false
     row.Parent = mainFrame
 
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(0.5, 0, 0, 32)
-    label.Position = UDim2.new(0, 16, 0, 0)
-    label.BackgroundTransparency = 1
-    label.Text = text
-    label.TextColor3 = Colors.text
-    label.TextSize = 13
-    label.Font = Enum.Font.Gotham
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.Parent = row
+    local l = Instance.new("TextLabel", row)
+    l.Size = UDim2.new(0.5, 0, 0, 32)
+    l.Position = UDim2.new(0, 16, 0, 0)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = Colors.text
+    l.TextSize = 13
+    l.Font = Enum.Font.Gotham
+    l.TextXAlignment = Enum.TextXAlignment.Left
 
-    local dropBtn = Instance.new("TextButton")
-    dropBtn.Size = UDim2.new(0, 110, 0, 24)
-    dropBtn.Position = UDim2.new(1, -126, 0, 4)
-    dropBtn.BackgroundColor3 = Colors.surface
-    dropBtn.BorderSizePixel = 0
-    dropBtn.Text = "  " .. default .. "  ▾"
-    dropBtn.TextColor3 = Colors.text
-    dropBtn.TextSize = 12
-    dropBtn.Font = Enum.Font.Gotham
-    dropBtn.Parent = row
+    local db = Instance.new("TextButton", row)
+    db.Size = UDim2.new(0, 110, 0, 24)
+    db.Position = UDim2.new(1, -126, 0, 4)
+    db.BackgroundColor3 = Colors.surface
+    db.BorderSizePixel = 0
+    db.Text = "  " .. default .. "  ▾"
+    db.TextColor3 = Colors.text
+    db.TextSize = 12
+    db.Font = Enum.Font.Gotham
+    Instance.new("UICorner", db).CornerRadius = UDim.new(0, 4)
 
-    local dbCorner = Instance.new("UICorner")
-    dbCorner.CornerRadius = UDim.new(0, 4)
-    dbCorner.Parent = dropBtn
-
-    -- Dropdown list (positioned below, overlapping other elements)
-    local dropList = Instance.new("Frame")
-    dropList.Size = UDim2.new(0, 110, 0, #options * 24)
-    dropList.Position = UDim2.new(1, -126, 0, 30)
-    dropList.BackgroundColor3 = Colors.surface
-    dropList.BorderSizePixel = 0
-    dropList.Visible = false
-    dropList.ZIndex = 10
-    dropList.Parent = row
-
-    local dlCorner = Instance.new("UICorner")
-    dlCorner.CornerRadius = UDim.new(0, 4)
-    dlCorner.Parent = dropList
-
-    local dlStroke = Instance.new("UIStroke")
-    dlStroke.Color = Color3.fromRGB(60, 60, 80)
-    dlStroke.Thickness = 1
-    dlStroke.Parent = dropList
+    local dl = Instance.new("Frame", row)
+    dl.Size = UDim2.new(0, 110, 0, #options * 24)
+    dl.Position = UDim2.new(1, -126, 0, 30)
+    dl.BackgroundColor3 = Colors.surface
+    dl.BorderSizePixel = 0
+    dl.Visible = false
+    dl.ZIndex = 10
+    Instance.new("UICorner", dl).CornerRadius = UDim.new(0, 4)
+    local dls = Instance.new("UIStroke", dl)
+    dls.Color = Color3.fromRGB(60, 60, 80)
+    dls.Thickness = 1
 
     for i, opt in ipairs(options) do
-        local optBtn = Instance.new("TextButton")
-        optBtn.Size = UDim2.new(1, 0, 0, 24)
-        optBtn.Position = UDim2.new(0, 0, 0, (i - 1) * 24)
-        optBtn.BackgroundTransparency = 1
-        optBtn.Text = opt
-        optBtn.TextColor3 = Colors.text
-        optBtn.TextSize = 12
-        optBtn.Font = Enum.Font.Gotham
-        optBtn.ZIndex = 11
-        optBtn.Parent = dropList
-
-        optBtn.MouseButton1Click:Connect(function()
+        local ob = Instance.new("TextButton", dl)
+        ob.Size = UDim2.new(1, 0, 0, 24)
+        ob.Position = UDim2.new(0, 0, 0, (i - 1) * 24)
+        ob.BackgroundTransparency = 1
+        ob.Text = opt
+        ob.TextColor3 = Colors.text
+        ob.TextSize = 12
+        ob.Font = Enum.Font.Gotham
+        ob.ZIndex = 11
+        ob.MouseButton1Click:Connect(function()
             selected = opt
-            dropBtn.Text = "  " .. opt .. "  ▾"
-            dropList.Visible = false
+            db.Text = "  " .. opt .. "  ▾"
+            dl.Visible = false
             expanded = false
             if callback then callback(opt) end
         end)
     end
-
-    dropBtn.MouseButton1Click:Connect(function()
+    db.MouseButton1Click:Connect(function()
         expanded = not expanded
-        dropList.Visible = expanded
+        dl.Visible = expanded
     end)
-
-    return function() return selected end
 end
 
---- Spacer / padding
-local function addSpacer(height)
+local function addSpacer(h)
     local s = Instance.new("Frame")
-    s.Size = UDim2.new(1, 0, 0, height or 8)
+    s.Size = UDim2.new(1, 0, 0, h or 8)
     s.BackgroundTransparency = 1
     s.LayoutOrder = nextOrder()
     s.Parent = mainFrame
 end
 
 ---------------------------------------------------------------------------
--- BUILD THE GUI
+-- BUILD GUI
 ---------------------------------------------------------------------------
-addSection("GENERAL")
+addSection("AIMBOT")
 
-addToggle("Enabled", Config.Enabled, function(v)
-    Config.Enabled = v
-    if fovCircle then
-        fovCircle.Visible = Config.ShowFovCircle and v
-    end
+addToggle("Enabled", Config.AimbotEnabled, function(v)
+    Config.AimbotEnabled = v
+    if fovCircle then fovCircle.Visible = Config.ShowFovCircle and v end
 end)
-
-addSpacer(4)
-addSection("TARGETING")
 
 addDropdown("Target Bone", {"Head", "UpperTorso", "HumanoidRootPart"}, Config.TargetBone, function(v)
     Config.TargetBone = v
 end)
 
-addSlider("FOV", 10, 180, Config.MaxFovDeg, 5, function(v)
-    Config.MaxFovDeg = v
-end)
+addSlider("FOV", 10, 180, Config.MaxFovDeg, 5, function(v) Config.MaxFovDeg = v end)
+addSlider("Smoothing", 0.05, 1.0, Config.Smoothing, 0.05, function(v) Config.Smoothing = v end)
 
-addSlider("Max Distance", 100, 5000, Config.MaxDistStuds, 50, function(v)
-    Config.MaxDistStuds = v
-end)
-
-addSlider("Smoothing", 0.05, 1.0, Config.Smoothing, 0.05, function(v)
-    Config.Smoothing = v
-end)
-
-addSpacer(4)
-addSection("CHECKS")
-
-addToggle("Team Check", Config.TeamCheck, function(v)
-    Config.TeamCheck = v
-end)
-
-addToggle("Visibility Check", Config.VisCheck, function(v)
-    Config.VisCheck = v
-end)
-
-addToggle("Alive Check", Config.AliveCheck, function(v)
-    Config.AliveCheck = v
-end)
-
-addSpacer(4)
-addSection("VISUALS")
-
+addToggle("Team Check", Config.TeamCheck, function(v) Config.TeamCheck = v end)
+addToggle("Wall Check", Config.VisCheck, function(v) Config.VisCheck = v end)
 addToggle("FOV Circle", Config.ShowFovCircle, function(v)
     Config.ShowFovCircle = v
-    if fovCircle then
-        fovCircle.Visible = v and Config.Enabled
+    if fovCircle then fovCircle.Visible = v and Config.AimbotEnabled end
+end)
+
+addSpacer(4)
+addSection("ESP")
+
+addToggle("Enabled", Config.EspEnabled, function(v)
+    Config.EspEnabled = v
+    if not v then
+        for _, esp in pairs(espObjects) do
+            for _, obj in pairs(esp) do
+                if obj then obj.Visible = false end
+            end
+        end
     end
 end)
 
-addSpacer(8)
+addToggle("Boxes", Config.EspBoxes, function(v) Config.EspBoxes = v end)
+addToggle("Names", Config.EspNames, function(v) Config.EspNames = v end)
+addToggle("Health Bars", Config.EspHealth, function(v) Config.EspHealth = v end)
+addToggle("Tracers", Config.EspTracers, function(v) Config.EspTracers = v end)
+addToggle("Team Check", Config.EspTeamCheck, function(v) Config.EspTeamCheck = v end)
+addSlider("Max Distance", 100, 5000, Config.EspMaxDist, 100, function(v) Config.EspMaxDist = v end)
 
----------------------------------------------------------------------------
--- STATUS LABEL (bottom of GUI)
----------------------------------------------------------------------------
-local statusFrame = Instance.new("Frame")
-statusFrame.Size = UDim2.new(1, 0, 0, 24)
-statusFrame.BackgroundTransparency = 1
-statusFrame.LayoutOrder = nextOrder()
-statusFrame.Parent = mainFrame
+addSpacer(4)
 
-local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -16, 1, 0)
-statusLabel.Position = UDim2.new(0, 12, 0, 0)
-statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "RMB to aim · F1 to toggle GUI"
-statusLabel.TextColor3 = Colors.textDim
-statusLabel.TextSize = 10
-statusLabel.Font = Enum.Font.Gotham
-statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.Parent = statusFrame
-
+local sf = Instance.new("Frame")
+sf.Size = UDim2.new(1, 0, 0, 24)
+sf.BackgroundTransparency = 1
+sf.LayoutOrder = nextOrder()
+sf.Parent = mainFrame
+local sl = Instance.new("TextLabel", sf)
+sl.Size = UDim2.new(1, -16, 1, 0)
+sl.Position = UDim2.new(0, 12, 0, 0)
+sl.BackgroundTransparency = 1
+sl.Text = "RMB to aim · F1 to toggle GUI"
+sl.TextColor3 = Colors.textDim
+sl.TextSize = 10
+sl.Font = Enum.Font.Gotham
+sl.TextXAlignment = Enum.TextXAlignment.Left
 addSpacer(4)
 
 ---------------------------------------------------------------------------
@@ -687,11 +754,15 @@ addSpacer(4)
 ---------------------------------------------------------------------------
 table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
-
     if input.UserInputType == Config.ActivationKey then
         holding = true
+        -- Take over camera so Rivals' camera script can't fight us
+        local cam = Workspace.CurrentCamera
+        if cam then
+            savedCamType = cam.CameraType
+            cam.CameraType = Enum.CameraType.Scriptable
+        end
     end
-
     if input.KeyCode == Config.ToggleKey then
         guiOpen = not guiOpen
         mainFrame.Visible = guiOpen
@@ -702,40 +773,52 @@ table.insert(connections, UserInputService.InputEnded:Connect(function(input)
     if input.UserInputType == Config.ActivationKey then
         holding = false
         currentTgt = nil
+        -- Restore camera
+        local cam = Workspace.CurrentCamera
+        if cam and savedCamType then
+            cam.CameraType = savedCamType
+            savedCamType = nil
+        end
     end
 end))
 
 table.insert(connections, UserInputService.WindowFocusReleased:Connect(function()
     holding = false
     currentTgt = nil
+    local cam = Workspace.CurrentCamera
+    if cam and savedCamType then
+        cam.CameraType = savedCamType
+        savedCamType = nil
+    end
 end))
 
 ---------------------------------------------------------------------------
 -- MAIN LOOP
--- BindToRenderStep AFTER the camera (priority Camera.Value + 1)
--- so we override Rivals' camera script, not the other way around
 ---------------------------------------------------------------------------
 local BINDNAME = "AimbotRenderStep_" .. tostring(math.random(100000, 999999))
 
 RunService:BindToRenderStep(BINDNAME, Enum.RenderPriority.Camera.Value + 1, function()
-    -- Update FOV circle
+    -- FOV circle
     if fovCircle then
         local c = screenCenter()
         fovCircle.Position = c
         fovCircle.Radius   = fovRadiusPx()
-        fovCircle.Visible  = Config.ShowFovCircle and Config.Enabled
+        fovCircle.Visible  = Config.ShowFovCircle and Config.AimbotEnabled
     end
 
-    if not Config.Enabled or not holding then return end
+    -- ESP
+    updateEsp()
+
+    -- Aimbot
+    if not Config.AimbotEnabled or not holding then return end
 
     local cam = Workspace.CurrentCamera
     if not cam then return end
 
-    -- Acquire or keep target
     local targetBone = nil
 
     if currentTgt then
-        local valid, bone = isValidTarget(currentTgt)
+        local valid, bone = isValidAimbotTarget(currentTgt)
         if valid and bone then
             targetBone = bone
         else
@@ -762,13 +845,14 @@ end)
 -- CLEANUP
 ---------------------------------------------------------------------------
 local function cleanup()
-    -- Unbind the render step
     pcall(function() RunService:UnbindFromRenderStep(BINDNAME) end)
 
     for _, conn in connections do
         pcall(function() conn:Disconnect() end)
     end
     connections = {}
+
+    clearAllEsp()
 
     if fovCircle then
         pcall(function() fovCircle:Remove() end)
@@ -779,7 +863,14 @@ local function cleanup()
         pcall(function() gui:Destroy() end)
     end
 
-    Config.Enabled = false
+    -- Restore camera
+    local cam = Workspace.CurrentCamera
+    if cam and savedCamType then
+        cam.CameraType = savedCamType
+        savedCamType = nil
+    end
+
+    Config.AimbotEnabled = false
     holding = false
     currentTgt = nil
 end
