@@ -18,7 +18,7 @@ end
 local Config = {
     -- Aimbot
     AimbotEnabled = true,
-    ActivationKey = Enum.UserInputType.MouseButton2,
+    ActivationKey = Enum.UserInputType.q,
     ToggleKey     = Enum.KeyCode.F1,
     TargetBone    = "Head",
     MaxFovDeg     = 90,
