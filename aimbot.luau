@@ -24,6 +24,8 @@ local Config = {
     MaxFovDeg     = 90,
     MaxDistStuds  = 1000,
     Smoothing     = 1.0,       -- UNCALIBRATED — 1.0 = snap, lower = smoother
+    Prediction    = true,      -- lead moving/falling targets
+    PredictScale  = 1.2,       -- UNCALIBRATED — multiplier on velocity-dt, >1 overleads slightly to compensate input lag
     TeamCheck     = true,
     VisCheck      = false,     -- OFF by default: lock through walls
     AliveCheck    = true,
@@ -64,6 +66,7 @@ local currentTgt    = nil
 local guiOpen       = true
 local connections   = {}
 local espObjects    = {}
+local velTrack      = {}  -- [player] = {pos, time, vel}
 
 ---------------------------------------------------------------------------
 -- FOV CIRCLE
@@ -237,6 +240,52 @@ local function getBestTarget()
 end
 
 ---------------------------------------------------------------------------
+-- VELOCITY PREDICTION
+---------------------------------------------------------------------------
+local EMA_ALPHA = 0.4  -- exponential moving average weight for smoothing velocity
+
+local function updateVelocity(player, bonePos)
+    local now = tick()
+    local data = velTrack[player]
+
+    if not data then
+        velTrack[player] = {pos = bonePos, time = now, vel = Vector3.zero}
+        return Vector3.zero
+    end
+
+    local dt = now - data.time
+    if dt < 0.001 then return data.vel end  -- same frame, reuse last
+
+    local rawVel = (bonePos - data.pos) / dt
+
+    -- reject teleport spikes (> 200 studs/s ≈ impossible normal movement)
+    if rawVel.Magnitude > 200 then
+        data.pos = bonePos
+        data.time = now
+        data.vel = Vector3.zero
+        return Vector3.zero
+    end
+
+    -- EMA smooth so jitter doesn't whip the crosshair around
+    data.vel = data.vel:Lerp(rawVel, EMA_ALPHA)
+    data.pos = bonePos
+    data.time = now
+
+    return data.vel
+end
+
+local function predictPosition(player, bonePos)
+    if not Config.Prediction then return bonePos end
+
+    local vel = updateVelocity(player, bonePos)
+    if vel.Magnitude < 0.5 then return bonePos end  -- basically still, skip
+
+    -- dt ≈ one frame; PredictScale lets user tune for their latency
+    local dt = (1 / 60) * Config.PredictScale
+    return bonePos + vel * dt
+end
+
+---------------------------------------------------------------------------
 -- ESP UPDATE
 ---------------------------------------------------------------------------
 local function updateEsp()
@@ -351,6 +400,7 @@ end
 ---------------------------------------------------------------------------
 table.insert(connections, Players.PlayerRemoving:Connect(function(player)
     removeEspForPlayer(player)
+    velTrack[player] = nil
     if currentTgt == player then currentTgt = nil end
 end))
 
@@ -704,6 +754,9 @@ end)
 addSlider("FOV", 10, 180, Config.MaxFovDeg, 5, function(v) Config.MaxFovDeg = v end)
 addSlider("Smoothing", 0.05, 1.0, Config.Smoothing, 0.05, function(v) Config.Smoothing = v end)
 
+addToggle("Prediction", Config.Prediction, function(v) Config.Prediction = v end)
+addSlider("Predict Scale", 0.5, 3.0, Config.PredictScale, 0.1, function(v) Config.PredictScale = v end)
+
 addToggle("Team Check", Config.TeamCheck, function(v) Config.TeamCheck = v end)
 addToggle("Wall Check", Config.VisCheck, function(v) Config.VisCheck = v end)
 addToggle("FOV Circle", Config.ShowFovCircle, function(v)
@@ -820,8 +873,11 @@ RunService:BindToRenderStep(BINDNAME, Enum.RenderPriority.Camera.Value + 1, func
 
     if not targetBone then return end
 
-    -- Project target to screen, compute pixel offset from crosshair
-    local screenPos, onScreen = cam:WorldToViewportPoint(targetBone.Position)
+    -- Predict where the target will be next frame (leads falling/moving targets)
+    local aimPos = predictPosition(currentTgt, targetBone.Position)
+
+    -- Project predicted position to screen, compute pixel offset from crosshair
+    local screenPos, onScreen = cam:WorldToViewportPoint(aimPos)
     if not onScreen then return end
 
     local center = screenCenter()
@@ -851,6 +907,7 @@ local function cleanup()
     connections = {}
 
     clearAllEsp()
+    velTrack = {}
 
     if fovCircle then
         pcall(function() fovCircle:Remove() end)
