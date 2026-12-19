@@ -766,7 +766,7 @@ EspTab:CreateSlider({
 })
 
 -- ============ BACKSTAB TAB ============
-local BackstabTab = Window:CreateTab("Backstab", "swords")
+local BackstabTab = Window:CreateTab("Backstab", "zap")
 
 BackstabTab:CreateToggle({
     Name = "Backstab Enabled",
