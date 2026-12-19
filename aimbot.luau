@@ -619,7 +619,7 @@ end))
 ---------------------------------------------------------------------------
 
 -- ============ AIMBOT TAB ============
-local AimbotTab = Window:CreateTab("Aimbot", "crosshair")
+local AimbotTab = Window:CreateTab("Aimbot", 0)
 
 AimbotTab:CreateToggle({
     Name = "Aimbot Enabled",
@@ -702,7 +702,7 @@ AimbotTab:CreateToggle({
 })
 
 -- ============ ESP TAB ============
-local EspTab = Window:CreateTab("ESP", "eye")
+local EspTab = Window:CreateTab("ESP", 0)
 
 EspTab:CreateToggle({
     Name = "ESP Enabled",
@@ -766,7 +766,7 @@ EspTab:CreateSlider({
 })
 
 -- ============ BACKSTAB TAB ============
-local BackstabTab = Window:CreateTab("Backstab", "zap")
+local BackstabTab = Window:CreateTab("Backstab", 0)
 
 BackstabTab:CreateToggle({
     Name = "Backstab Enabled",
