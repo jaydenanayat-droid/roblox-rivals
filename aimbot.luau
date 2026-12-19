@@ -57,6 +57,50 @@ local Config = {
 }
 
 ---------------------------------------------------------------------------
+-- SETTINGS SAVE / LOAD (executor writefile/readfile/isfile)
+---------------------------------------------------------------------------
+local SETTINGS_FILE = "rivals_settings.json"
+local HttpService = game:GetService("HttpService")
+
+local SAVEABLE_KEYS = {
+    "AimbotEnabled", "TargetBone", "MaxFovDeg", "MaxDistStuds",
+    "Smoothing", "Prediction", "PredictScale", "TeamCheck",
+    "VisCheck", "AliveCheck", "ShowFovCircle",
+    "EspEnabled", "EspBoxes", "EspNames", "EspHealth",
+    "EspTracers", "EspTeamCheck", "EspMaxDist",
+    "BackstabEnabled", "BackstabDist", "BackstabStepSize", "BackstabCooldown",
+}
+
+local function saveSettings()
+    if not writefile then return end
+    local data = {}
+    for _, key in ipairs(SAVEABLE_KEYS) do
+        data[key] = Config[key]
+    end
+    pcall(function()
+        writefile(SETTINGS_FILE, HttpService:JSONEncode(data))
+    end)
+end
+
+local function loadSettings()
+    if not readfile or not isfile then return end
+    local ok, raw = pcall(function()
+        if not isfile(SETTINGS_FILE) then return nil end
+        return readfile(SETTINGS_FILE)
+    end)
+    if not ok or not raw then return end
+    local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not ok2 or type(data) ~= "table" then return end
+    for _, key in ipairs(SAVEABLE_KEYS) do
+        if data[key] ~= nil and type(data[key]) == type(Config[key]) then
+            Config[key] = data[key]
+        end
+    end
+end
+
+loadSettings()
+
+---------------------------------------------------------------------------
 -- SERVICES
 ---------------------------------------------------------------------------
 local Players          = game:GetService("Players")
@@ -752,6 +796,7 @@ local function addToggle(text, default, callback)
             Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
         }):Play()
         if callback then callback(state) end
+        saveSettings()
     end)
 end
 
@@ -811,6 +856,7 @@ local function addSlider(text, min, max, default, step, callback)
         vl.Text = step and step >= 1 and tostring(math.round(value)) or string.format("%.2f", value)
         fill.Size = UDim2.new((value - min) / (max - min), 0, 1, 0)
         if callback then callback(value) end
+        saveSettings()
     end
 
     sb.InputBegan:Connect(function(input)
@@ -893,6 +939,7 @@ local function addDropdown(text, options, default, callback)
             dl.Visible = false
             expanded = false
             if callback then callback(opt) end
+            saveSettings()
         end)
     end
     db.MouseButton1Click:Connect(function()
