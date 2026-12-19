@@ -181,8 +181,17 @@ local function isVisible(targetPos)
 end
 
 local function isSameTeam(player)
-    if not LocalPlayer.Team or not player.Team then return false end
-    return LocalPlayer.Team == player.Team
+    -- Rivals uses TeamColor, not the Teams service
+    if LocalPlayer.TeamColor == player.TeamColor
+        and LocalPlayer.TeamColor ~= BrickColor.new("White") then
+        -- both have the same non-default TeamColor = teammates
+        return true
+    end
+    -- fallback: Teams service if it exists
+    if LocalPlayer.Team and player.Team then
+        return LocalPlayer.Team == player.Team
+    end
+    return false
 end
 
 local function isValidAimbotTarget(player)
