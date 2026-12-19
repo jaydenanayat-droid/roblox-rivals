@@ -82,7 +82,15 @@ local lastBackstabTime = 0
 ---------------------------------------------------------------------------
 -- RAYFIELD GUI
 ---------------------------------------------------------------------------
-local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+print("[Rivals] Loading Rayfield...")
+local rfOk, Rayfield = pcall(function()
+    return loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+end)
+if not rfOk or not Rayfield then
+    warn("[Rivals] Rayfield failed to load: " .. tostring(Rayfield))
+    return
+end
+print("[Rivals] Rayfield loaded!")
 
 local Window = Rayfield:CreateWindow({
     Name = "Rivals",
@@ -96,6 +104,7 @@ local Window = Rayfield:CreateWindow({
         Enabled = false,
     },
 })
+print("[Rivals] Window created!")
 
 ---------------------------------------------------------------------------
 -- FOV CIRCLE
@@ -757,7 +766,7 @@ EspTab:CreateSlider({
 })
 
 -- ============ BACKSTAB TAB ============
-local BackstabTab = Window:CreateTab("Backstab", "sword")
+local BackstabTab = Window:CreateTab("Backstab", "swords")
 
 BackstabTab:CreateToggle({
     Name = "Backstab Enabled",
