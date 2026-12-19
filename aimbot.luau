@@ -181,16 +181,13 @@ local function isVisible(targetPos)
 end
 
 local function isSameTeam(player)
-    -- Rivals uses TeamColor, not the Teams service
-    if LocalPlayer.TeamColor == player.TeamColor
-        and LocalPlayer.TeamColor ~= BrickColor.new("White") then
-        -- both have the same non-default TeamColor = teammates
-        return true
+    -- Rivals uses the "TeamID" attribute (string) on each player
+    local myTeam = LocalPlayer:GetAttribute("TeamID")
+    local theirTeam = player:GetAttribute("TeamID")
+    if myTeam and theirTeam and myTeam ~= "" and theirTeam ~= "" then
+        return myTeam == theirTeam
     end
-    -- fallback: Teams service if it exists
-    if LocalPlayer.Team and player.Team then
-        return LocalPlayer.Team == player.Team
-    end
+    -- empty/nil TeamID = FFA/duels, nobody is a teammate
     return false
 end
 
